@@ -1,0 +1,182 @@
+##### API For UDPRuleSetExecution
+##### GET (/udpdataquality/rule-set-executions):
+##### Retrieves rule set executions by filtering required customerID and optionally udpDataAssetRulesExecutionID, ruleSetID, executionDate, and dqRuleExecutionTriggerType.
+##### POST (/udpdataquality/rule-set-executions):Creates a new rule set execution record.
+##### PUT (/udpdataquality/rule-set-executions/<executionID>):Updates a specific execution record using executionID.
+
+
+
+from flask import Flask, request, jsonify
+from flask_sqlalchemy import SQLAlchemy
+from uuid import uuid4
+import os
+from datetime import datetime
+
+# Initialize Flask application
+app = Flask(__name__)
+
+# Configure PostgreSQL connection using psycopg2
+app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv(
+    'DATABASE_URL', 'postgresql+psycopg2://user:password@localhost:5432/mydatabase'
+)
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# Initialize SQLAlchemy
+db = SQLAlchemy(app)
+
+# SQLAlchemy Model Definition
+class UDPRuleSetExecution(db.Model):
+    __tablename__ = "UDPRuleSetExecution"
+    udpDataAssetRulesExecutionID = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    ruleSetID = db.Column(db.String(36), db.ForeignKey('UDPDQRuleSet.ruleSetID'), nullable=False)
+    customerID = db.Column(db.String(50), nullable=False)
+    userID = db.Column(db.String(50), nullable=False)
+    executionDate = db.Column(db.TIMESTAMP, nullable=False)
+    dqScore = db.Column(db.Integer)
+    totalNumberofDQRules = db.Column(db.Integer)
+    numberofDQRulesPassed = db.Column(db.Integer)
+    numberofDQRulesFailed = db.Column(db.Integer)
+    dqRuleExecutionTriggerType = db.Column(
+        db.String(50), nullable=False,
+        CheckConstraint("dqRuleExecutionTriggerType IN ('MANUAL', 'SCHEDULED')")
+    )
+    dqRuleSetExecutionResult = db.Column(db.Text)
+
+# Create tables
+db.create_all()
+
+# Error Handling
+@app.errorhandler(404)
+def resourceNotFound(e):
+    return jsonify(error=str(e)), 404
+
+@app.errorhandler(400)
+def badRequest(e):
+    return jsonify(error=str(e)), 400
+
+@app.errorhandler(500)
+def serverError(e):
+    return jsonify(error="An unexpected error occurred"), 500
+
+# CRUD Operations
+@app.route('/udpdataquality/rule-set-executions', methods=['POST'])
+def createRuleSetExecution():
+    try:
+        data = request.get_json()
+        customerID = data['customerID']
+        userID = data['userID']
+        ruleSetID = data['ruleSetID']
+        executionDate = data['executionDate']
+        dqRuleExecutionTriggerType = data['dqRuleExecutionTriggerType']
+
+        # Create and save new record
+        execution = UDPRuleSetExecution(
+            ruleSetID=ruleSetID,
+            customerID=customerID,
+            userID=userID,
+            executionDate=datetime.strptime(executionDate, '%Y-%m-%d %H:%M:%S'),
+            dqRuleExecutionTriggerType=dqRuleExecutionTriggerType,
+            **data
+        )
+        db.session.add(execution)
+        db.session.commit()
+        return jsonify({'message': 'Rule set execution created', 'udpDataAssetRulesExecutionID': execution.udpDataAssetRulesExecutionID}), 201
+    except KeyError as e:
+        return badRequest(f'Missing key: {str(e)}')
+    except ValueError as e:
+        return badRequest(str(e))
+    except Exception as e:
+        return serverError(e)
+
+@app.route('/udpdataquality/rule-set-executions', methods=['GET'])
+def getRuleSetExecutions():
+    customerID = request.args.get('customerID')
+    udpDataAssetRulesExecutionID = request.args.get('udpDataAssetRulesExecutionID')
+    ruleSetID = request.args.get('ruleSetID')
+    dqRuleExecutionTriggerType = request.args.get('dqRuleExecutionTriggerType')
+    executionDateStart = request.args.get('executionDateStart')
+    executionDateEnd = request.args.get('executionDateEnd')
+
+    try:
+        if not customerID:
+            raise ValueError("customerID must be provided")
+
+        query = UDPRuleSetExecution.query.filter_by(customerID=customerID)
+        if udpDataAssetRulesExecutionID:
+            query = query.filter_by(udpDataAssetRulesExecutionID=udpDataAssetRulesExecutionID)
+        if ruleSetID:
+            query = query.filter_by(ruleSetID=ruleSetID)
+        if dqRuleExecutionTriggerType:
+            query = query.filter_by(dqRuleExecutionTriggerType=dqRuleExecutionTriggerType)
+
+        if executionDateStart and executionDateEnd:
+            query = query.filter(
+                UDPRuleSetExecution.executionDate.between(executionDateStart, executionDateEnd)
+            )
+
+        executions = query.all()
+        if not executions:
+            raise ValueError("No matching rule set executions found")
+
+        return jsonify([execution.as_dict() for execution in executions])
+    except ValueError as e:
+        return badRequest(str(e))
+    except Exception as e:
+        return serverError(e)
+
+@app.route('/udpdataquality/rule-set-executions/<string:executionID>', methods=['PUT'])
+def updateRuleSetExecution(executionID):
+    try:
+        execution = UDPRuleSetExecution.query.get(executionID)
+        if not execution:
+            return resourceNotFound(f'Execution with ID {executionID} not found')
+
+        data = request.get_json()
+        customerID = data.get('customerID')
+        userID = data.get('userID')
+        ruleSetID = data.get('ruleSetID')
+        executionDate = data.get('executionDate')
+        dqRuleExecutionTriggerType = data.get('dqRuleExecutionTriggerType')
+
+        # Required fields validation
+        if not customerID:
+            raise ValueError("customerID is required")
+        if not userID:
+            raise ValueError("userID is required")
+        if not ruleSetID:
+            raise ValueError("ruleSetID is required")
+        if not executionDate:
+            raise ValueError("executionDate is required")
+        if not dqRuleExecutionTriggerType:
+            raise ValueError("dqRuleExecutionTriggerType is required")
+
+        execution.customerID = customerID
+        execution.userID = userID
+        execution.ruleSetID = ruleSetID
+        execution.executionDate = datetime.strptime(executionDate, '%Y-%m-%d %H:%M:%S')
+        execution.dqRuleExecutionTriggerType = dqRuleExecutionTriggerType
+
+        # Update the remaining fields if available
+        for key in ['dqScore', 'totalNumberofDQRules', 'numberofDQRulesPassed', 'numberofDQRulesFailed', 'dqRuleSetExecutionResult']:
+            if key in data:
+                setattr(execution, key, data[key])
+
+        db.session.commit()
+        return jsonify({'message': 'Rule set execution updated'})
+    except ValueError as e:
+        return badRequest(str(e))
+    except KeyError as e:
+        return badRequest(f'Missing key: {str(e)}')
+    except Exception as e:
+        return serverError(e)
+
+# Helper function for model serialization
+def as_dict(self):
+    return {column.name: getattr(self, column.name) for column in self.__table__.columns}
+
+# Add method to UDPRuleSetExecution class
+UDPRuleSetExecution.as_dict = as_dict
+
+# Start Flask application
+if __name__ == '__main__':
+    app.run(debug=True)

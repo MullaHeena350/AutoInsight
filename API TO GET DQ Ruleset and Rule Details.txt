@@ -1,0 +1,186 @@
+#### API TO GET DQ Ruleset and Rules Details
+#### GET Method (/udpdataquality/getDQRuleSet):
+#### Accepts two parameters: customerID and dqRuleSetID.
+#### Checks for the presence of the rule set and retrieves detailed information from all related tables (UDPDQRuleSet, DQRuleSetRuleMap, and UDPDQRule).
+#### Returns the complete JSON structure containing rule set and rule information.
+#### Make sure to update your PostgreSQL connection string and test the API with appropriate data.
+
+from flask import Flask, request, jsonify
+from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import CheckConstraint, ForeignKey
+from uuid import uuid4
+import os
+
+# Initialize Flask application
+app = Flask(__name__)
+
+# Configure PostgreSQL connection using psycopg2
+app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv(
+    'DATABASE_URL', 'postgresql+psycopg2://user:password@localhost:5432/mydatabase'
+)
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# Initialize SQLAlchemy
+db = SQLAlchemy(app)
+
+# SQLAlchemy Model Definitions
+class UDPDQRuleSet(db.Model):
+    __tablename__ = "UDPDQRuleSet"
+    ruleSetID = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    customerID = db.Column(db.String(50), nullable=False)
+    userID = db.Column(db.String(50), nullable=False)
+    assetID = db.Column(db.String(36), nullable=False)
+    assetType = db.Column(
+        db.String(50),
+        nullable=False,
+        CheckConstraint("assetType IN ('DSRC', 'QRY', 'DF', 'DS')")
+    )
+    assetName = db.Column(db.String(500), nullable=False)
+    ruleSetName = db.Column(db.String(500), nullable=False)
+    ruleSetDescription = db.Column(db.String(1000))
+    ruleSetUseCaseDescription = db.Column(db.Text)
+    isActive = db.Column(db.Boolean, default=True)
+
+class UDPDQRule(db.Model):
+    __tablename__ = "UDPDQRule"
+    ruleID = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    assetID = db.Column(db.String(36), nullable=False)
+    customerID = db.Column(db.String(50), nullable=False)
+    userID = db.Column(db.String(50), nullable=False)
+    assetType = db.Column(
+        db.String(50),
+        nullable=False,
+        CheckConstraint("assetType IN ('DSRC', 'QRY', 'DF', 'DS')")
+    )
+    assetName = db.Column(db.String(500), nullable=False)
+    ruleObjectPath = db.Column(db.String(2000))
+    objectType = db.Column(
+        db.String(50),
+        nullable=False,
+        CheckConstraint("objectType IN ('DATABASE', 'ENTITY', 'ATTRIBUTE')")
+    )
+    dqRuleDefFormatType = db.Column(
+        db.String(50),
+        CheckConstraint("dqRuleDefFormatType IN ('CONFIG', 'SQL')")
+    )
+    dqRuleType = db.Column(db.String(500), nullable=False)
+    dqRuleTypeValue = db.Column(db.String(500), nullable=False)
+    dqMetricType = db.Column(db.String(500), nullable=False)
+    dqMetricTypeValue = db.Column(db.String(500), nullable=False)
+    dqRuleDefinitionType = db.Column(
+        db.String(50),
+        nullable=False,
+        CheckConstraint("dqRuleDefinitionType IN ('AUTO', 'CUSTOM')")
+    )
+    dqRuleName = db.Column(db.String(500), nullable=False)
+    dqRuleDescription = db.Column(db.String(1000))
+    dqRuleLLMPrompt = db.Column(db.Text)
+    dqRuleDefinition = db.Column(db.Text)
+    dqRuleParams = db.Column(db.Text)
+    dqRuleAsserTionComparator = db.Column(db.String(10))
+    dqRuleSeverity = db.Column(
+        db.String(10),
+        CheckConstraint("dqRuleSeverity IN ('LOW', 'MEDIUM', 'HIGH', 'not defined')"),
+        default='not defined'
+    )
+    isActive = db.Column(db.Boolean, default=True)
+
+class DQRuleSetRuleMap(db.Model):
+    __tablename__ = "DQRuleSetRuleMap"
+    ruleSetRuleMapID = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    ruleSetID = db.Column(db.String(36), ForeignKey('UDPDQRuleSet.ruleSetID'))
+    ruleID = db.Column(db.String(36), ForeignKey('UDPDQRule.ruleID'))
+    customerID = db.Column(db.String(50), nullable=False)
+    userID = db.Column(db.String(50), nullable=False)
+    isCrossObjectDQRule = db.Column(db.Boolean, default=True)
+    isActive = db.Column(db.Boolean, default=True)
+
+# Create tables
+db.create_all()
+
+# Error Handling
+@app.errorhandler(404)
+def resourceNotFound(e):
+    return jsonify(error=str(e)), 404
+
+@app.errorhandler(400)
+def badRequest(e):
+    return jsonify(error=str(e)), 400
+
+@app.errorhandler(500)
+def serverError(e):
+    return jsonify(error="An unexpected error occurred"), 500
+
+@app.route('/udpdataquality/getDQRuleSet', methods=['GET'])
+def getDQRuleSet():
+    customerID = request.args.get('customerID')
+    ruleSetID = request.args.get('dqRuleSetID')
+
+    try:
+        if not customerID or not ruleSetID:
+            raise ValueError("customerID and dqRuleSetID must be provided")
+
+        # Check if the rule set exists
+        ruleSet = UDPDQRuleSet.query.filter_by(customerID=customerID, ruleSetID=ruleSetID).first()
+        if not ruleSet:
+            raise ValueError(f"No rule set exists for customerID {customerID} and ruleSetID {ruleSetID}")
+
+        # Retrieve all rule maps associated with this rule set
+        ruleMaps = DQRuleSetRuleMap.query.filter_by(customerID=customerID, ruleSetID=ruleSetID).all()
+        ruleIDs = [ruleMap.ruleID for ruleMap in ruleMaps]
+
+        # Retrieve all rules matching the IDs
+        rules = UDPDQRule.query.filter(UDPDQRule.ruleID.in_(ruleIDs)).all()
+
+        # Build the response with full details
+        response_data = {
+            "ruleSet": {
+                "ruleSetID": ruleSet.ruleSetID,
+                "customerID": ruleSet.customerID,
+                "userID": ruleSet.userID,
+                "assetID": ruleSet.assetID,
+                "assetType": ruleSet.assetType,
+                "assetName": ruleSet.assetName,
+                "ruleSetName": ruleSet.ruleSetName,
+                "ruleSetDescription": ruleSet.ruleSetDescription,
+                "ruleSetUseCaseDescription": ruleSet.ruleSetUseCaseDescription,
+                "isActive": ruleSet.isActive
+            },
+            "rules": [
+                {
+                    "ruleID": rule.ruleID,
+                    "assetID": rule.assetID,
+                    "customerID": rule.customerID,
+                    "userID": rule.userID,
+                    "assetType": rule.assetType,
+                    "assetName": rule.assetName,
+                    "ruleObjectPath": rule.ruleObjectPath,
+                    "objectType": rule.objectType,
+                    "dqRuleDefFormatType": rule.dqRuleDefFormatType,
+                    "dqRuleType": rule.dqRuleType,
+                    "dqRuleTypeValue": rule.dqRuleTypeValue,
+                    "dqMetricType": rule.dqMetricType,
+                    "dqMetricTypeValue": rule.dqMetricTypeValue,
+                    "dqRuleDefinitionType": rule.dqRuleDefinitionType,
+                    "dqRuleName": rule.dqRuleName,
+                    "dqRuleDescription": rule.dqRuleDescription,
+                    "dqRuleLLMPrompt": rule.dqRuleLLMPrompt,
+                    "dqRuleDefinition": rule.dqRuleDefinition,
+                    "dqRuleParams": rule.dqRuleParams,
+                    "dqRuleAsserTionComparator": rule.dqRuleAsserTionComparator,
+                    "dqRuleSeverity": rule.dqRuleSeverity,
+                    "isActive": rule.isActive
+                }
+                for rule in rules
+            ]
+        }
+        return jsonify(response_data)
+
+    except ValueError as e:
+        return badRequest(str(e))
+    except Exception as e:
+        return serverError(e)
+
+# Start Flask application
+if __name__ == '__main__':
+    app.run(debug=True)

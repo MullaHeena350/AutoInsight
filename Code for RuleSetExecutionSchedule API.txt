@@ -1,0 +1,154 @@
+#### API for RuleSetExecutionSchedule Table
+#### POST (/udpdataquality/rule-set-execution-schedules): Creates a new rule set execution schedule.
+#### GET (/udpdataquality/rule-set-execution-schedules): Retrieves rule set schedules filtered by customerID, optionally filtering by assetType or ruleSetID.
+#### PUT (/udpdataquality/rule-set-execution-schedules/<scheduleID>): Updates an existing rule set execution schedule using scheduleID.
+
+
+
+from flask import Flask, request, jsonify
+from flask_sqlalchemy import SQLAlchemy
+from uuid import uuid4
+import os
+
+# Initialize Flask application
+app = Flask(__name__)
+
+# Configure PostgreSQL connection using psycopg2
+app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv(
+    'DATABASE_URL', 'postgresql+psycopg2://user:password@localhost:5432/mydatabase'
+)
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# Initialize SQLAlchemy
+db = SQLAlchemy(app)
+
+# SQLAlchemy Model Definition
+class RuleSetExecutionSchedule(db.Model):
+    __tablename__ = "ruleSetExecutionSchedule"
+    ruleSetExecutionScheduleID = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    ruleSetID = db.Column(db.String(36), db.ForeignKey('UDPDQRuleSet.ruleSetID'), nullable=False)
+    customerID = db.Column(db.String(50), nullable=False)
+    userID = db.Column(db.String(50), nullable=False)
+    ruleSetExecutionSchedule = db.Column(db.Text, nullable=False)
+    isActive = db.Column(db.Boolean, default=True)
+
+# Create tables
+db.create_all()
+
+# Error Handling
+@app.errorhandler(404)
+def resourceNotFound(e):
+    return jsonify(error=str(e)), 404
+
+@app.errorhandler(400)
+def badRequest(e):
+    return jsonify(error=str(e)), 400
+
+@app.errorhandler(500)
+def serverError(e):
+    return jsonify(error="An unexpected error occurred"), 500
+
+# CRUD Operations
+@app.route('/udpdataquality/rule-set-execution-schedules', methods=['POST'])
+def createRuleSetExecutionSchedule():
+    try:
+        data = request.get_json()
+        customerID = data['customerID']
+        userID = data['userID']
+        ruleSetID = data['ruleSetID']
+        ruleSetExecutionSchedule = data['ruleSetExecutionSchedule']
+
+        schedule = RuleSetExecutionSchedule(
+            ruleSetID=ruleSetID,
+            customerID=customerID,
+            userID=userID,
+            ruleSetExecutionSchedule=ruleSetExecutionSchedule,
+            **data
+        )
+        db.session.add(schedule)
+        db.session.commit()
+        return jsonify({'message': 'Rule set execution schedule created', 'ruleSetExecutionScheduleID': schedule.ruleSetExecutionScheduleID}), 201
+    except KeyError as e:
+        return badRequest(f'Missing key: {str(e)}')
+    except Exception as e:
+        return serverError(e)
+
+@app.route('/udpdataquality/rule-set-execution-schedules', methods=['GET'])
+def getRuleSetExecutionSchedules():
+    customerID = request.args.get('customerID')
+    assetType = request.args.get('assetType')
+    ruleSetID = request.args.get('ruleSetID')
+
+    try:
+        if not customerID:
+            raise ValueError("customerID must be provided")
+
+        query = RuleSetExecutionSchedule.query.filter_by(customerID=customerID)
+        if ruleSetID:
+            query = query.filter_by(ruleSetID=ruleSetID)
+        if assetType:
+            # Assuming we have an assetType field to filter against (add this to the model if needed)
+            query = query.filter_by(assetType=assetType)
+
+        schedules = query.all()
+        if not schedules:
+            raise ValueError("No matching rule set execution schedules found")
+
+        return jsonify([schedule.as_dict() for schedule in schedules])
+    except ValueError as e:
+        return badRequest(str(e))
+    except Exception as e:
+        return serverError(e)
+
+@app.route('/udpdataquality/rule-set-execution-schedules/<string:scheduleID>', methods=['PUT'])
+def updateRuleSetExecutionSchedule(scheduleID):
+    try:
+        schedule = RuleSetExecutionSchedule.query.get(scheduleID)
+        if not schedule:
+            return resourceNotFound(f'Schedule with ID {scheduleID} not found')
+
+        data = request.get_json()
+        customerID = data.get('customerID')
+        userID = data.get('userID')
+        ruleSetID = data.get('ruleSetID')
+        ruleSetExecutionSchedule = data.get('ruleSetExecutionSchedule')
+        isActive = data.get('isActive')
+
+        # Required fields
+        if not customerID:
+            raise ValueError("customerID is required")
+        if not userID:
+            raise ValueError("userID is required")
+        if not ruleSetID:
+            raise ValueError("ruleSetID is required")
+        if not ruleSetExecutionSchedule:
+            raise ValueError("ruleSetExecutionSchedule is required")
+
+        schedule.customerID = customerID
+        schedule.userID = userID
+        schedule.ruleSetID = ruleSetID
+        schedule.ruleSetExecutionSchedule = ruleSetExecutionSchedule
+
+        # Update the isActive field if provided
+        if isActive is not None:
+            schedule.isActive = isActive
+
+        db.session.commit()
+        return jsonify({'message': 'Rule set execution schedule updated'})
+    except ValueError as e:
+        return badRequest(str(e))
+    except KeyError as e:
+        return badRequest(f'Missing key: {str(e)}')
+    except Exception as e:
+        return serverError(e)
+
+# Helper function for model serialization
+def as_dict(self):
+    return {column.name: getattr(self, column.name) for column in self.__table__.columns}
+
+# Add method to RuleSetExecutionSchedule class
+RuleSetExecutionSchedule.as_dict = as_dict
+
+# Start Flask application
+if __name__ == '__main__':
+    app.run(debug=True)

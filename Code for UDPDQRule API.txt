@@ -1,0 +1,187 @@
+
+API FOR UDPDQRule
+========================================================
+
+from flask import Flask, request, jsonify
+from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import CheckConstraint
+from uuid import uuid4
+import os
+
+# Initialize Flask application
+app = Flask(__name__)
+
+# Configure PostgreSQL connection using psycopg2
+app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv(
+    'DATABASE_URL', 'postgresql+psycopg2://user:password@localhost:5432/mydatabase'
+)
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# Initialize SQLAlchemy
+db = SQLAlchemy(app)
+
+# SQLAlchemy Model Definition
+class UDPDQRule(db.Model):
+    __tablename__ = "UDPDQRule"
+    ruleID = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    assetID = db.Column(db.String(36), nullable=False)
+    customerID = db.Column(db.String(50), nullable=False)
+    userID = db.Column(db.String(50), nullable=False)
+    assetType = db.Column(
+        db.String(50),
+        nullable=False,
+        CheckConstraint("assetType IN ('DSRC', 'QRY', 'DF', 'DS')")
+    )
+    assetName = db.Column(db.String(500), nullable=False)
+    ruleObjectPath = db.Column(db.String(2000))
+    objectType = db.Column(
+        db.String(50),
+        nullable=False,
+        CheckConstraint("objectType IN ('DATABASE', 'ENTITY', 'ATTRIBUTE')")
+    )
+    dqRuleDefFormatType = db.Column(
+        db.String(50),
+        CheckConstraint("dqRuleDefFormatType IN ('CONFIG', 'SQL')")
+    )
+    dqRuleType = db.Column(db.String(500), nullable=False)
+    dqRuleTypeValue = db.Column(db.String(500), nullable=False)
+    dqMetricType = db.Column(db.String(500), nullable=False)
+    dqMetricTypeValue = db.Column(db.String(500), nullable=False)
+    dqRuleDefinitionType = db.Column(
+        db.String(50),
+        nullable=False,
+        CheckConstraint("dqRuleDefinitionType IN ('AUTO', 'CUSTOM')")
+    )
+    dqRuleName = db.Column(db.String(500), nullable=False)
+    dqRuleDescription = db.Column(db.String(1000))
+    dqRuleLLMPrompt = db.Column(db.Text)
+    dqRuleDefinition = db.Column(db.Text)
+    dqRuleParams = db.Column(db.Text)
+    dqRuleAsserTionComparator = db.Column(db.String(10))
+    dqRuleSeverity = db.Column(
+        db.String(10),
+        CheckConstraint("dqRuleSeverity IN ('LOW', 'MEDIUM', 'HIGH', 'not defined')"),
+        default='not defined'
+    )
+    isActive = db.Column(db.Boolean, default=True)
+
+# Create tables
+db.create_all()
+
+# Error Handling
+@app.errorhandler(404)
+def resourceNotFound(e):
+    return jsonify(error=str(e)), 404
+
+@app.errorhandler(400)
+def badRequest(e):
+    return jsonify(error=str(e)), 400
+
+@app.errorhandler(500)
+def serverError(e):
+    return jsonify(error="An unexpected error occurred"), 500
+
+# Validation function for assetType
+def validateAssetType(assetType):
+    valid_types = {'DSRC', 'QRY', 'DF', 'DS'}
+    if assetType not in valid_types:
+        raise ValueError(f"Invalid assetType: {assetType}. Must be one of {valid_types}")
+
+# CRUD Operations
+@app.route('/udpdataquality/rules', methods=['POST'])
+def createRule():
+    try:
+        data = request.get_json()
+        assetID = data['assetID']
+        customerID = data['customerID']
+        userID = data['userID']
+        assetType = data['assetType']
+        validateAssetType(assetType)
+
+        rule = UDPDQRule(
+            assetID=assetID,
+            customerID=customerID,
+            userID=userID,
+            assetType=assetType,
+            **data
+        )
+        db.session.add(rule)
+        db.session.commit()
+        return jsonify({'message': 'Rule created', 'ruleID': rule.ruleID}), 201
+    except KeyError as e:
+        return badRequest(f'Missing key: {str(e)}')
+    except ValueError as e:
+        return badRequest(str(e))
+    except Exception as e:
+        return serverError(e)
+
+@app.route('/udpdataquality/rules', methods=['GET'])
+def getRules():
+    assetID = request.args.get('assetID')
+    customerID = request.args.get('customerID')
+    assetType = request.args.get('assetType')
+    ruleObjectPath = request.args.get('ruleObjectPath')
+    ruleID = request.args.get('ruleID')
+
+    try:
+        if not assetID or not customerID or not assetType:
+            raise ValueError("assetID, customerID, and assetType must be provided")
+        validateAssetType(assetType)
+
+        query = UDPDQRule.query.filter_by(assetID=assetID, customerID=customerID, assetType=assetType)
+        if ruleObjectPath:
+            query = query.filter_by(ruleObjectPath=ruleObjectPath)
+        if ruleID:
+            query = query.filter_by(ruleID=ruleID)
+
+        rules = query.all()
+        if not rules:
+            raise ValueError("No matching rules found")
+
+        return jsonify([rule.as_dict() for rule in rules])
+    except ValueError as e:
+        return badRequest(str(e))
+    except Exception as e:
+        return serverError(e)
+
+@app.route('/udpdataquality/rules/<string:ruleID>', methods=['PUT'])
+def updateRule(ruleID):
+    try:
+        rule = UDPDQRule.query.get(ruleID)
+        if not rule:
+            return resourceNotFound(f'Rule with ID {ruleID} not found')
+
+        data = request.get_json()
+        assetID = data.get('assetID')
+        customerID = data.get('customerID')
+        assetType = data.get('assetType')
+        if assetID and customerID and assetType:
+            validateAssetType(assetType)
+            rule.assetID = assetID
+            rule.customerID = customerID
+            rule.assetType = assetType
+
+        # Update other optional fields
+        for key in ['userID', 'assetName', 'ruleObjectPath', 'objectType', 'dqRuleDefFormatType', 'dqRuleType', 'dqRuleTypeValue', 'dqMetricType', 'dqMetricTypeValue', 'dqRuleDefinitionType', 'dqRuleName', 'dqRuleDescription', 'dqRuleLLMPrompt', 'dqRuleDefinition', 'dqRuleParams', 'dqRuleAsserTionComparator', 'dqRuleSeverity', 'isActive']:
+            if key in data:
+                setattr(rule, key, data[key])
+
+        db.session.commit()
+        return jsonify({'message': 'Rule updated'})
+    except ValueError as e:
+        return badRequest(str(e))
+    except KeyError as e:
+        return badRequest(f'Missing key: {str(e)}')
+    except Exception as e:
+        return serverError(e)
+
+# Helper function for model serialization
+def as_dict(self):
+    return {column.name: getattr(self, column.name) for column in self.__table__.columns}
+
+# Add method to UDPDQRule class
+UDPDQRule.as_dict = as_dict
+
+# Start Flask application
+if __name__ == '__main__':
+    app.run(debug=True)

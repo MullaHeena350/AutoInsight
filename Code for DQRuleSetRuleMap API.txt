@@ -1,0 +1,136 @@
+##API for DQRuleSetRuleMap Table
+##POST (/udpdataquality/rule-set-rule-map): Creates a new rule set rule map.
+##GET (/udpdataquality/rule-set-rule-map): Retrieves rule set rule maps filtered by customerID and optionally ruleSetID.
+##PUT (/udpdataquality/rule-set-rule-map/<ruleSetRuleMapID>): Updates the specified rule set rule map based on ruleSetRuleMapID.
+
+from flask import Flask, request, jsonify
+from flask_sqlalchemy import SQLAlchemy
+from uuid import uuid4
+import os
+
+# Initialize Flask application
+app = Flask(__name__)
+
+# Configure PostgreSQL connection using psycopg2
+app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv(
+    'DATABASE_URL', 'postgresql+psycopg2://user:password@localhost:5432/mydatabase'
+)
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# Initialize SQLAlchemy
+db = SQLAlchemy(app)
+
+# SQLAlchemy Model Definition
+class DQRuleSetRuleMap(db.Model):
+    __tablename__ = "DQRuleSetRuleMap"
+    ruleSetRuleMapID = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid4()))
+    ruleID = db.Column(db.String(36), db.ForeignKey('UDPDQRule.ruleID'))
+    customerID = db.Column(db.String(50), nullable=False)
+    userID = db.Column(db.String(50), nullable=False)
+    isCrossObjectDQRule = db.Column(db.Boolean, default=True)
+    ruleSetID = db.Column(db.String(36), db.ForeignKey('UDPDQRuleSet.ruleSetID'))
+    isActive = db.Column(db.Boolean, default=True)
+
+# Create tables
+db.create_all()
+
+# Error Handling
+@app.errorhandler(404)
+def resourceNotFound(e):
+    return jsonify(error=str(e)), 404
+
+@app.errorhandler(400)
+def badRequest(e):
+    return jsonify(error=str(e)), 400
+
+@app.errorhandler(500)
+def serverError(e):
+    return jsonify(error="An unexpected error occurred"), 500
+
+# CRUD Operations
+@app.route('/udpdataquality/rule-set-rule-map', methods=['POST'])
+def createRuleSetRuleMap():
+    try:
+        data = request.get_json()
+        customerID = data['customerID']
+        userID = data['userID']
+
+        ruleSetRuleMap = DQRuleSetRuleMap(
+            customerID=customerID,
+            userID=userID,
+            **data
+        )
+        db.session.add(ruleSetRuleMap)
+        db.session.commit()
+        return jsonify({'message': 'Rule set rule map created', 'ruleSetRuleMapID': ruleSetRuleMap.ruleSetRuleMapID}), 201
+    except KeyError as e:
+        return badRequest(f'Missing key: {str(e)}')
+    except Exception as e:
+        return serverError(e)
+
+@app.route('/udpdataquality/rule-set-rule-map', methods=['GET'])
+def getRuleSetRuleMaps():
+    customerID = request.args.get('customerID')
+    ruleSetID = request.args.get('ruleSetID')
+
+    try:
+        if not customerID:
+            raise ValueError("customerID must be provided")
+
+        query = DQRuleSetRuleMap.query.filter_by(customerID=customerID)
+        if ruleSetID:
+            query = query.filter_by(ruleSetID=ruleSetID)
+
+        ruleSetRuleMaps = query.all()
+        if not ruleSetRuleMaps:
+            raise ValueError("No matching rule set rule maps found")
+
+        return jsonify([ruleSetRuleMap.as_dict() for ruleSetRuleMap in ruleSetRuleMaps])
+    except ValueError as e:
+        return badRequest(str(e))
+    except Exception as e:
+        return serverError(e)
+
+@app.route('/udpdataquality/rule-set-rule-map/<string:ruleSetRuleMapID>', methods=['PUT'])
+def updateRuleSetRuleMap(ruleSetRuleMapID):
+    try:
+        ruleSetRuleMap = DQRuleSetRuleMap.query.get(ruleSetRuleMapID)
+        if not ruleSetRuleMap:
+            return resourceNotFound(f'Rule set rule map with ID {ruleSetRuleMapID} not found')
+
+        data = request.get_json()
+        customerID = data.get('customerID')
+        userID = data.get('userID')
+
+        if not customerID:
+            raise ValueError("customerID is required")
+        if not userID:
+            raise ValueError("userID is required")
+
+        ruleSetRuleMap.customerID = customerID
+        ruleSetRuleMap.userID = userID
+
+        # Update other optional fields
+        for key in ['ruleID', 'isCrossObjectDQRule', 'ruleSetID', 'isActive']:
+            if key in data:
+                setattr(ruleSetRuleMap, key, data[key])
+
+        db.session.commit()
+        return jsonify({'message': 'Rule set rule map updated'})
+    except ValueError as e:
+        return badRequest(str(e))
+    except KeyError as e:
+        return badRequest(f'Missing key: {str(e)}')
+    except Exception as e:
+        return serverError(e)
+
+# Helper function for model serialization
+def as_dict(self):
+    return {column.name: getattr(self, column.name) for column in self.__table__.columns}
+
+# Add method to DQRuleSetRuleMap class
+DQRuleSetRuleMap.as_dict = as_dict
+
+# Start Flask application
+if __name__ == '__main__':
+    app.run(debug=True)
